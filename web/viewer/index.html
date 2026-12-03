@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Building scan viewer</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./lib/three/three.module.js",
+    "three/addons/": "./lib/three/addons/",
+    "fflate": "./lib/fflate/browser.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="drop" class="panel center" hidden>
+  <h1>Building scan viewer</h1>
+  <p>Open a scan exported from the Building Scanner 3D app: the <b>.zip</b> export or its <b>model.glb</b>.</p>
+  <label class="button primary">Choose file<input id="file" type="file" accept=".glb,.zip" hidden></label>
+  <p class="hint">or drop the file anywhere on this page. The file stays on your device.</p>
+  <button id="sample" class="button" hidden>Open the sample room</button>
+</div>
+
+<div id="status" class="panel center" hidden></div>
+
+<div id="top" hidden>
+  <div id="title"></div>
+  <div id="chips"></div>
+</div>
+
+<div id="card" class="panel" hidden>
+  <button id="cardClose" class="icon" aria-label="Close">×</button>
+  <div id="cardBody"></div>
+</div>
+
+<div id="section" class="panel" hidden>
+  <label for="cut">Cut height</label>
+  <input id="cut" type="range" min="0" max="1000" value="1000">
+  <span id="cutValue"></span>
+</div>
+
+<div id="stick" hidden><div id="knob"></div></div>
+
+<div id="bar" hidden>
+  <button data-view="orbit" class="on">Orbit</button>
+  <button data-view="top">Top</button>
+  <button data-view="walk">Walk</button>
+  <span class="gap"></span>
+  <button id="toggleSurfaces" class="on">Surfaces</button>
+  <button id="toggleObjects" class="on">Items</button>
+  <button id="toggleCut">Cut</button>
+  <button id="toggleShade">Shade</button>
+</div>
+
+<script type="module" src="viewer.js"></script>
+</body>
+</html>

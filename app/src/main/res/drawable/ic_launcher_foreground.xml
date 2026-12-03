@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A house drawn as a wireframe box with a roof, inside the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFC233"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"
+        android:pathData="M34,52 L54,36 L74,52 L74,74 L34,74 Z M34,52 L74,52 M54,36 L54,30 M47,74 L47,60 L61,60 L61,74" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#7FB6FF"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M28,44 L28,34 L38,34 M70,34 L80,34 L80,44 M80,68 L80,80 L70,80 M38,80 L28,80 L28,68" />
+</vector>
