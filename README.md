@@ -9,7 +9,7 @@ Point the phone's camera at the rooms and the outside of a building. The app bui
 - **Ask** questions: "How many windows are there?", "Where are the wall plugs in the kitchen?", "Is there room for a 2 m sofa on the long wall?"
 - **Share** the model as a `.glb` file that opens in any 3D program, or open it on a computer with the [viewer page](https://github.com/mansoor/building-scanner-3d/releases/latest/download/building-scan-viewer.html), a single file that works offline.
 
-> **Status: first release.** The scanning engine is tested on simulated depth data and the app is built by CI, but it has had little testing on real phones. Expect rough edges and please report them.
+> **Status: early.** How good a scan is depends heavily on the phone and on how it is moved. Phones with a depth sensor measure distance directly. Most phones have none and work depth out from the way the picture shifts as the phone moves, which is far less exact and needs slow, sideways movement; see [Scanning](#scanning) and [Limits](#limits). If a scan comes out badly, [the scan itself says why](#when-a-scan-comes-out-badly).
 
 ## Install
 
@@ -25,13 +25,14 @@ The phone needs:
 ## Scanning
 
 1. Tap **New scan**, choose **Indoor**, **Outdoor** or **Both**, and name the first area.
-2. Move slowly. Hold the phone 1 to 3 metres from what you are scanning and sweep across walls, floor and ceiling. Green dots show what has been captured.
+2. Move slowly, about one step every two seconds, and keep stepping sideways as you look around. Hold the phone 1 to 3 metres from what you are scanning and cover walls, floor and ceiling. Green dots show what has been captured; where there are none, the phone has not measured anything yet.
 3. Tap **Next area** when you walk into another room or step outside, and name it. Keep the camera running as you go so the areas stay joined.
 4. Tap **Finish**. The app builds the model, which takes a few seconds to a minute.
 
 For a good result:
 
-- Turn the lights on. Depth needs to see texture.
+- **Do not turn on the spot.** Most phones measure depth from the way the picture shifts as the phone travels, and a turn without a step shifts nothing. Walk along each wall facing it, or take a step to the side with every turn. The app tells you when you are turning on the spot or moving too fast, and leaves out what it sees while you do.
+- Turn the lights on. Depth needs to see texture, and a dim room blurs the picture.
 - Look at every wall plug, switch, vent and fitting from about a metre away, so there is a clear photo of it.
 - Plain white walls, glass, mirrors and shiny surfaces are hard for the camera to measure. Scan them at an angle and include their edges.
 - For a large building, make one scan per floor or wing. The progress bar shows how much of the scan's memory is used.
@@ -74,14 +75,15 @@ model.glb            the 3D model, with the description of the scan inside it
 scene.json           the same description on its own
 keyframes/kf_0001.jpg    photos kept during the scan
 keyframes/kf_0001.depth  the depth image for each photo
+recording.bin        the depth measurements the model was built from (can be switched off in Settings)
 ```
 
 The description lists every area, level, surface and item with its position, size and attributes, in metres. It is documented for use by other tools in [docs/FORMAT.md](docs/FORMAT.md).
 
 ## How it works
 
-1. **Depth.** ARCore gives a depth image and the phone's position for each camera frame.
-2. **Fusion.** The app merges the depth images into a voxel grid (a truncated signed distance field, 4 to 8 cm cells), which averages out noise.
+1. **Depth.** ARCore gives a depth image, how sure it is of each pixel, and the phone's position. The app uses the unsmoothed depth, drops the pixels the phone is unsure of, skips moments when the phone moves too fast for a sharp picture, and places each depth image with the position the camera had at that image's own moment (depth arrives a little after its picture).
+2. **Fusion.** The app merges the depth images into a voxel grid (a truncated signed distance field, 4 to 8 cm cells). Near and certain measurements count for more than far and uncertain ones, and a surface that later views look straight through is removed again, so one wrong depth image does not leave a ghost wall behind.
 3. **Mesh.** Marching cubes turns the grid into a coloured triangle mesh, which is then cleaned and simplified.
 4. **Surfaces.** ARCore's flat-surface detection gives floors, walls and ceilings; the app sorts them into levels and measures them.
 5. **Items.** Claude marks items in the photos. The app projects each mark into 3D using that photo's depth and position, snaps wall items to their wall, and merges sightings of the same item from different photos.
@@ -89,12 +91,24 @@ The description lists every area, level, surface and item with its position, siz
 
 ## Limits
 
-- **Accuracy** depends on the phone. Phones with a time-of-flight sensor measure depth directly; others work it out from motion and are good to a few centimetres at 1 to 3 metres, less beyond that.
+- **Accuracy** depends on the phone. Phones with a time-of-flight sensor measure depth directly and give a clean model. Most phones, including many recent flagships, have no such sensor and work depth out from motion: at best that is good to several centimetres at 1 to 2 metres and gets quickly worse beyond, plain walls come out patchy, and the model is rough compared with what a depth sensor gives.
 - **Detail.** The mesh has 4 to 8 cm cells. Small things such as wall plugs appear in the item list at the right place but are not modelled in the mesh.
 - **Drift.** On a long walk the phone's sense of position drifts, so a big loop may not close exactly.
 - **Roofs** are captured only as far as they can be seen from where you stand.
 - **Item positions** are usually right to within 10 to 30 cm; item sizes are estimates.
 - Measurements are for planning, not for construction or legal documents.
+
+## When a scan comes out badly
+
+Open the scan's **Info** tab. It shows how many depth measurements went into the model, how many were left out because the phone moved too fast, and what share of the depth the phone was sure of, with advice when one of these explains the result.
+
+To have a scan looked at, share the whole scan (menu → **Share whole scan**) and attach the `.zip` to an [issue](https://github.com/mansoor/building-scanner-3d/issues). It holds the photos, so share only what you are happy to show. With the source checked out, two tools read a scan folder on a computer:
+
+```bash
+cd core
+../gradlew checkScan --args="<scan folder>"                    # how good the depth is, and how the phone was moved
+../gradlew rebuildScan --args="<scan folder> <output folder>"  # builds the model again and draws pictures of it
+```
 
 ## Building from source
 
@@ -119,7 +133,7 @@ Layout:
 
 | Folder | What it holds |
 |---|---|
-| `core/` | The engine in plain Kotlin: depth fusion, meshing, the file format, surface and item logic, question answering, the Claude client. Has no Android code, so it is tested on a computer. |
+| `core/` | The engine in plain Kotlin: depth fusion, meshing, the file format, surface and item logic, question answering, the Claude client. Has no Android code, so it is tested on a computer. Its tests also hold the tools that check and rebuild a saved scan. |
 | `app/` | The Android app: camera and ARCore, the screens, storage. |
 | `web/viewer/` | The 3D viewer, a web page used both inside the app and in the browser. |
 | `tools/` | The script that packs the viewer into one file. |

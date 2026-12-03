@@ -36,6 +36,7 @@ data class ChatMessage(
  *     scans/<id>/model.glb        the 3D model, with the scene description inside
  *     scans/<id>/scene.json       the scene description on its own
  *     scans/<id>/keyframes/       photos and their depth images
+ *     scans/<id>/recording.bin    the depth images the model was built from (optional)
  *     scans/<id>/chat.json        questions asked about the scan
  */
 class ScanStore(context: Context) {

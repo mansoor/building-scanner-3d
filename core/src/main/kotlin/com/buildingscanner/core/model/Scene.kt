@@ -34,11 +34,34 @@ data class ScanScene(
     val bounds: Bounds? = null,
     val stats: SceneStats = SceneStats(),
     val analysis: Analysis? = null,
+    /** How the scan was captured. Absent in scans made before version 0.2. */
+    val capture: CaptureInfo? = null,
 ) {
     companion object {
         const val SCHEMA = "building-scan/1"
     }
 }
+
+/** How a scan was captured. It explains a scan that came out badly: too fast, too little usable depth. */
+@Serializable
+data class CaptureInfo(
+    /** "raw" when the phone's unsmoothed depth with a confidence per pixel was used, "smooth" otherwise. */
+    val depthSource: String = "",
+    /** Depth images that went into the model. */
+    val depthFrames: Int = 0,
+    /** Depth images left out because the phone was moving too fast for a sharp picture. */
+    val skippedFast: Int = 0,
+    /** Depth images left out because the camera position at their moment was not known. */
+    val skippedUnplaced: Int = 0,
+    /** Typical delay in milliseconds between a camera picture and the depth image worked out from it. */
+    val depthLagMs: Int = 0,
+    /** Share of all depth pixels that were certain enough to use, 0..1. */
+    val usableDepth: Float = 0f,
+    /** How long the scan took. */
+    val durationSeconds: Int = 0,
+    /** File holding the depth images the model was built from, if they were kept. */
+    val recording: String? = null,
+)
 
 /** A named part of the building the person scanned, such as "Kitchen" or "Backyard". */
 @Serializable

@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -45,6 +47,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     var model by remember { mutableStateOf(settings.model) }
     var maxPhotos by remember { mutableIntStateOf(settings.maxPhotos) }
     var maxTriangles by remember { mutableIntStateOf(settings.maxTriangles) }
+    var keepRecording by remember { mutableStateOf(settings.keepRecording) }
 
     Scaffold(
         topBar = {
@@ -151,6 +154,23 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
             Text(
                 "Applies to new scans. Finer models take longer to open and may be slow to turn on older phones.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Text("Keep depth recording", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = keepRecording,
+                    onCheckedChange = {
+                        keepRecording = it
+                        settings.keepRecording = it
+                    },
+                )
+            }
+            Text(
+                "Saves the depth measurements each new scan is built from, inside the scan. They are shared only when you share " +
+                    "the whole scan (.zip), make it a few megabytes larger, and let a scan that came out badly be examined and rebuilt.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

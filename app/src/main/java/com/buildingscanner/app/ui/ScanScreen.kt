@@ -244,7 +244,12 @@ fun ScanScreen(config: ScanConfig, onFinished: (String) -> Unit, onCancel: () ->
         AlertDialog(
             onDismissRequest = { tooLittle = false },
             title = { Text("Not enough scanned yet") },
-            text = { Text("Move the phone slowly around the room for a few more seconds, then finish.") },
+            text = {
+                Text(
+                    "The phone has not measured enough depth yet. Walk slowly, stepping sideways as you look around, " +
+                        "and watch the green dots cover the room. Then finish.",
+                )
+            },
             confirmButton = { TextButton(onClick = { tooLittle = false }) { Text("OK") } },
         )
     }
@@ -305,14 +310,19 @@ private fun ScanOverlay(
                         Modifier.size(10.dp).background(
                             when {
                                 status.paused -> Color(0xFFFFC233)
-                                status.tracking -> Color(0xFF4BD080)
-                                else -> Color(0xFFFF6B5E)
+                                !status.tracking -> Color(0xFFFF6B5E)
+                                status.warning -> Color(0xFFFFC233)
+                                else -> Color(0xFF4BD080)
                             },
                             CircleShape,
                         ),
                     )
                     Spacer(Modifier.size(10.dp))
-                    Text(status.message, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        status.message,
+                        color = if (status.warning && status.tracking && !status.paused) Color(0xFFFFD166) else Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
         }

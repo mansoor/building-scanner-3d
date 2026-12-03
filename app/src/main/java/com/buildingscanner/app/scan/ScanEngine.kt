@@ -10,11 +10,15 @@ import com.buildingscanner.app.data.Settings
 import com.buildingscanner.core.export.Glb
 import com.buildingscanner.core.model.Area
 import com.buildingscanner.core.model.AreaKind
+import com.buildingscanner.core.model.CaptureInfo
 import com.buildingscanner.core.model.Keyframe
 import com.buildingscanner.core.model.MeshInfo
 import com.buildingscanner.core.model.ScanScene
 import com.buildingscanner.core.model.SceneJson
+import com.buildingscanner.core.recon.DepthColour
 import com.buildingscanner.core.recon.DepthFrame
+import com.buildingscanner.core.recon.PoseTrack
+import com.buildingscanner.core.recon.ScanRecording
 import com.buildingscanner.core.recon.TsdfVolume
 import com.buildingscanner.core.semantics.ImageRotation
 import com.buildingscanner.core.semantics.PlaneClassifier
@@ -22,6 +26,7 @@ import com.buildingscanner.core.semantics.PlaneFacing
 import com.buildingscanner.core.semantics.RawPlane
 import com.buildingscanner.core.semantics.SceneBuilder
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Camera
 import com.google.ar.core.CameraConfig
 import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
@@ -46,17 +51,19 @@ import java.nio.ByteOrder
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.sqrt
 
 /** What is being scanned; decides how fine the model is and how far the depth is trusted. */
 enum class ScanMode(val id: String, val label: String, val voxelSize: Float, val maxDepth: Float) {
-    INDOOR("indoor", "Indoor", 0.04f, 4.5f),
-    OUTDOOR("outdoor", "Outdoor", 0.08f, 9f),
-    MIXED("mixed", "Both", 0.05f, 6f),
+    INDOOR("indoor", "Indoor", 0.04f, 4f),
+    OUTDOOR("outdoor", "Outdoor", 0.08f, 8f),
+    MIXED("mixed", "Both", 0.05f, 5.5f),
 }
 
 data class ScanConfig(val name: String, val mode: ScanMode, val firstArea: String)
@@ -74,6 +81,8 @@ data class ScanStatus(
     /** How much of the memory set aside for the model is used, 0..1. */
     val fill: Float = 0f,
     val paused: Boolean = false,
+    /** The message is a warning about how the phone is being moved. */
+    val warning: Boolean = false,
     /** A problem that ends the scan, such as a phone without depth support. */
     val error: String? = null,
 )
@@ -81,6 +90,11 @@ data class ScanStatus(
 /**
  * Runs one scan: owns the ARCore session, takes depth and colour from each camera frame, fuses
  * the depth into a 3D model, keeps photos for later recognition, and at the end writes the scan folder.
+ *
+ * Most phones have no depth sensor and work depth out from how the picture shifts as the phone moves.
+ * That depth is only good where the phone is sure of it and while the phone moves slowly, so the
+ * engine uses the unsmoothed depth with its per-pixel confidence, leaves out uncertain pixels and
+ * blurred moments, and places each depth image with the camera position of its own moment.
  *
  * Threads: [onFrame] is called on the GL thread; depth fusion and file writing each have their own
  * single thread; [finish] blocks and must be called from a background thread.
@@ -106,6 +120,7 @@ class ScanEngine(
 
     private val volume = TsdfVolume(
         voxelSize = config.mode.voxelSize,
+        truncation = config.mode.voxelSize * 4f,
         maxBlocks = ((Runtime.getRuntime().maxMemory() * 0.42) / TsdfVolume.BYTES_PER_BLOCK).toInt().coerceIn(6_000, 90_000),
     )
     val preview = PointPreview(180_000)
@@ -129,6 +144,29 @@ class ScanEngine(
     private var lastStatusMs = 0L
     private val poseMatrix = FloatArray(16)
 
+    // Depth capture; all of this is touched on the GL thread only.
+    private val track = PoseTrack()
+    private var lastFrameNs = 0L
+    private var lastDepthNs = 0L
+    private var lastNewDepthMs = startMs
+    /** Until this moment the phone counts as moving too fast for a sharp picture. */
+    private var fastUntilMs = 0L
+    /** Until this moment the "slow down" warning stays up, so it can be read. */
+    private var warnUntilMs = 0L
+    /** Until this moment the phone counts as being turned on the spot. */
+    private var pivotUntilMs = 0L
+    private var unplacedInARow = 0
+    /** Set when this phone's depth images carry times that never match its camera frames. */
+    private var depthTimesUnusable = false
+    @Volatile private var skippedFast = 0
+    @Volatile private var skippedUnplaced = 0
+    @Volatile private var lagTotalMs = 0L
+    @Volatile private var lagCount = 0
+    private val usedPixels = AtomicLong(0)
+    private val seenPixels = AtomicLong(0)
+    /** The depth images the model is built from, kept for rebuilding and troubleshooting. Writer thread only. */
+    private var recorder: ScanRecording.Writer? = null
+
     private val _status = MutableStateFlow(ScanStatus(areaName = config.firstArea))
     val status: StateFlow<ScanStatus> = _status
 
@@ -136,6 +174,9 @@ class ScanEngine(
         currentArea = Area("area_1", config.firstArea, if (config.mode == ScanMode.OUTDOOR) AreaKind.OUTDOOR else AreaKind.INDOOR)
         areas.add(currentArea)
         File(folder, "keyframes").mkdirs()
+        if (settings.keepRecording) {
+            recorder = try { ScanRecording.Writer(File(folder, ScanRecording.FILE_NAME)) } catch (_: Exception) { null }
+        }
     }
 
     // ------------------------------------------------------------------ session lifecycle
@@ -243,6 +284,8 @@ class ScanEngine(
         val camera = frame.camera
         val now = SystemClock.elapsedRealtime()
         if (camera.trackingState != TrackingState.TRACKING) {
+            // Positions before and after a loss of tracking do not connect.
+            track.clear()
             publish(now, tracking = false, message = when (camera.trackingFailureReason) {
                 TrackingFailureReason.INSUFFICIENT_LIGHT -> "Too dark. Turn on more lights."
                 TrackingFailureReason.EXCESSIVE_MOTION -> "Moving too fast. Slow down."
@@ -255,37 +298,103 @@ class ScanEngine(
         for (plane in frame.getUpdatedTrackables(Plane::class.java)) {
             if (plane.trackingState == TrackingState.TRACKING && plane !in planeAreas) planeAreas[plane] = currentArea.id
         }
+        // The screen is redrawn more often than the camera delivers pictures.
+        val frameNs = frame.timestamp
+        if (frameNs == lastFrameNs) return
+        lastFrameNs = frameNs
+        camera.pose.toMatrix(poseMatrix, 0)
+        track.add(frameNs, poseMatrix)
+
         if (paused || finishing) {
+            lastNewDepthMs = now
             publish(now, tracking = true, message = if (finishing) "Finishing…" else "Paused")
             return
         }
 
-        camera.pose.toMatrix(poseMatrix, 0)
-        val wantIntegrate = !integrating.get() && now - lastIntegrateMs >= 120
-        val last = lastKeyframePose
-        val wantKeyframe = now - lastKeyframeMs >= 600 && (
-            (last == null && now - startMs > 1500) ||
-                (last != null && (distance(last, poseMatrix) > 0.6f || angleBetween(last, poseMatrix) > 0.45f))
-            )
-        if (!wantIntegrate && !wantKeyframe) {
-            publish(now, tracking = true, message = guidance())
-            return
+        val motion = track.motion()
+        if (motion.turnRate > MAX_TURN_RATE || motion.speed > MAX_SPEED) {
+            fastUntilMs = now + 300
+            warnUntilMs = now + 1200
+        }
+        // Depth comes from the picture shifting as the phone travels; a turn on the spot shifts nothing.
+        val lately = track.motion(1_500_000_000L)
+        if (lately.turnRate > PIVOT_TURN_RATE && lately.speed < PIVOT_SPEED) pivotUntilMs = now + 1500
+
+        var yuv: YuvCopy? = null
+        var yuvTried = false
+        // The camera picture of this frame, copied at most once however many parts ask for it.
+        val picture: () -> YuvCopy? = {
+            if (!yuvTried) {
+                yuvTried = true
+                yuv = try {
+                    val image = frame.acquireCameraImage()
+                    try { YuvCopy.from(image) } finally { image.close() }
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            yuv
         }
 
-        val depthImage = try {
-            frame.acquireDepthImage16Bits()
+        if (!integrating.get() && now - lastIntegrateMs >= 90) addDepth(frame, camera, frameNs, now, picture)
+        addKeyframe(frame, camera, now, picture)
+        publish(
+            now, tracking = true, message = guidance(now),
+            warning = now < warnUntilMs || now < pivotUntilMs || now - lastNewDepthMs > DEPTH_WAIT_MS,
+        )
+    }
+
+    /** Fuses this frame's depth image into the model, if it is a new one and good enough to use. */
+    private fun addDepth(frame: Frame, camera: Camera, frameNs: Long, now: Long, picture: () -> YuvCopy?) {
+        val image = try {
+            frame.acquireRawDepthImage16Bits()
         } catch (e: NotYetAvailableException) {
-            publish(now, tracking = true, message = "Move the phone slowly so depth can start.")
             return
         }
-        val dw = depthImage.width
-        val dh = depthImage.height
-        val depth = try { copyDepth(depthImage) } finally { depthImage.close() }
-        val yuv: YuvCopy? = try {
-            val image = frame.acquireCameraImage()
-            try { YuvCopy.from(image) } finally { image.close() }
+        val depthNs: Long
+        val dw: Int
+        val dh: Int
+        val depth: ShortArray
+        try {
+            depthNs = image.timestamp
+            // The phone hands out the same depth image until it has worked out a new one.
+            if (depthNs != 0L && depthNs == lastDepthNs) return
+            dw = image.width
+            dh = image.height
+            depth = copyDepth(image)
+        } finally {
+            image.close()
+        }
+        val confidence = try {
+            val c = frame.acquireRawDepthConfidenceImage()
+            try { copyBytes(c, dw, dh) } finally { c.close() }
         } catch (e: NotYetAvailableException) {
-            null
+            return
+        } ?: return
+        lastDepthNs = depthNs
+        lastNewDepthMs = now
+
+        // Depth is worked out a little after the picture is taken, so the image often belongs to an
+        // earlier camera frame. Place it with the camera position of that moment, not the newest one.
+        val pose: FloatArray
+        if (depthNs == frameNs || depthNs == 0L || depthTimesUnusable) {
+            pose = poseMatrix.copyOf()
+        } else {
+            val then = track.poseAt(depthNs)
+            if (then == null) {
+                skippedUnplaced++
+                if (++unplacedInARow >= 20) depthTimesUnusable = true
+                return
+            }
+            pose = then
+            lagTotalMs += (frameNs - depthNs) / 1_000_000
+            lagCount++
+        }
+        unplacedInARow = 0
+
+        if (now < fastUntilMs) {
+            skippedFast++
+            return
         }
 
         // The depth image covers the camera texture; scale the texture's intrinsics to its size.
@@ -297,80 +406,121 @@ class ScanEngine(
         val cy = intrinsics.principalPoint[1] * dh / dims[1]
 
         var rgb: IntArray? = null
+        val yuv = picture()
         if (yuv != null) {
-            // Where each depth pixel lies in the camera image (the two can be cropped differently).
-            val m = affine(frame, Coordinates2d.TEXTURE_NORMALIZED, Coordinates2d.IMAGE_PIXELS)
-            rgb = IntArray(dw * dh)
-            for (y in 0 until dh) {
-                val v = (y + 0.5f) / dh
-                for (x in 0 until dw) {
-                    val u = (x + 0.5f) / dw
-                    rgb[y * dw + x] = yuv.rgbAt((m[0] * u + m[1] * v + m[2]).toInt(), (m[3] * u + m[4] * v + m[5]).toInt())
-                }
-            }
-        }
-        val depthFrame = DepthFrame(dw, dh, depth, fx, fy, cx, cy, poseMatrix.copyOf(), rgb)
-
-        if (wantIntegrate) {
-            lastIntegrateMs = now
-            integrating.set(true)
-            preview.add(depthFrame, config.mode.maxDepth)
-            integrator.execute {
-                try {
-                    volume.integrate(depthFrame, maxDepth = config.mode.maxDepth, stride = if (dw > 200) 2 else 1)
-                    depthFrames.incrementAndGet()
-                } catch (_: Throwable) {
-                    // One bad frame must not end the scan.
-                } finally {
-                    integrating.set(false)
-                }
-            }
-        }
-
-        if (wantKeyframe && yuv != null) {
-            lastKeyframeMs = now
-            lastKeyframePose = poseMatrix.copyOf()
-            val id = "kf_%04d".format(keyframes.size + 1)
-            val keyframe = Keyframe(
-                id = id,
-                file = "keyframes/$id.jpg",
-                depthFile = "keyframes/$id.depth",
-                width = yuv.width, height = yuv.height,
-                depthWidth = dw, depthHeight = dh,
-                fx = fx, fy = fy, cx = cx, cy = cy,
-                pose = poseMatrix.toList(),
-                areaId = currentArea.id,
-                rotation = ImageRotation.uprightRotation(poseMatrix),
-                timestampMs = now - startMs,
-                imageToDepth = affine(frame, Coordinates2d.IMAGE_NORMALIZED, Coordinates2d.TEXTURE_NORMALIZED).toList(),
+            // Colour comes from the newest picture: find where each depth point shows in it.
+            val ii = camera.imageIntrinsics
+            val idims = ii.imageDimensions
+            val sx = yuv.width.toFloat() / idims[0]
+            val sy = yuv.height.toFloat() / idims[1]
+            val where = DepthColour.imagePixels(
+                DepthFrame(dw, dh, depth, fx, fy, cx, cy, pose), poseMatrix,
+                ii.focalLength[0] * sx, ii.focalLength[1] * sy, ii.principalPoint[0] * sx, ii.principalPoint[1] * sy,
+                yuv.width, yuv.height,
             )
-            keyframes.add(keyframe)
-            writer.execute {
-                try {
-                    File(folder, keyframe.file).writeBytes(yuv.toJpeg())
-                    val bytes = ByteBuffer.allocate(depth.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-                    bytes.asShortBuffer().put(depth)
-                    File(folder, keyframe.depthFile).writeBytes(bytes.array())
-                } catch (_: Throwable) {
-                    keyframes.remove(keyframe)
-                }
+            rgb = IntArray(dw * dh) { i ->
+                val p = where[i]
+                if (p < 0) UNKNOWN_COLOUR else yuv.rgbAt(p % yuv.width, p / yuv.width)
             }
         }
-        publish(now, tracking = true, message = guidance())
+        val depthFrame = DepthFrame(dw, dh, depth, fx, fy, cx, cy, pose, rgb, confidence)
+
+        lastIntegrateMs = now
+        integrating.set(true)
+        preview.add(depthFrame, config.mode.maxDepth, MIN_CONFIDENCE)
+        val stride = if (dw > 200) 2 else 1
+        integrator.execute {
+            try {
+                val used = volume.integrate(depthFrame, maxDepth = config.mode.maxDepth, stride = stride, minConfidence = MIN_CONFIDENCE)
+                usedPixels.addAndGet(used.toLong())
+                seenPixels.addAndGet((dw / stride).toLong() * (dh / stride))
+                depthFrames.incrementAndGet()
+            } catch (_: Throwable) {
+                // One bad frame must not end the scan.
+            } finally {
+                integrating.set(false)
+            }
+        }
+        writer.execute {
+            try {
+                recorder?.add(depthFrame, depthNs, frameNs)
+            } catch (_: Throwable) {
+                // The recording is a help for later, never a reason to fail.
+            }
+        }
     }
 
-    private fun guidance(): String = when {
+    /** Keeps a photo of this frame, with its depth, when the camera has moved on far enough from the last one. */
+    private fun addKeyframe(frame: Frame, camera: Camera, now: Long, picture: () -> YuvCopy?) {
+        val last = lastKeyframePose
+        val due = now - lastKeyframeMs >= 600 && (
+            (last == null && now - startMs > 1500) ||
+                (last != null && (distance(last, poseMatrix) > 0.6f || angleBetween(last, poseMatrix) > 0.45f))
+            )
+        if (!due) return
+        // A photo taken while the phone swings round is blurred; wait for a steadier moment, but not for ever.
+        if (now < fastUntilMs && now - lastKeyframeMs < 4000) return
+
+        val depthImage = try {
+            frame.acquireDepthImage16Bits()
+        } catch (e: NotYetAvailableException) {
+            return
+        }
+        val dw = depthImage.width
+        val dh = depthImage.height
+        val depth = try { copyDepth(depthImage) } finally { depthImage.close() }
+        val yuv = picture() ?: return
+
+        val intrinsics = camera.textureIntrinsics
+        val dims = intrinsics.imageDimensions
+        lastKeyframeMs = now
+        lastKeyframePose = poseMatrix.copyOf()
+        val id = "kf_%04d".format(keyframes.size + 1)
+        val keyframe = Keyframe(
+            id = id,
+            file = "keyframes/$id.jpg",
+            depthFile = "keyframes/$id.depth",
+            width = yuv.width, height = yuv.height,
+            depthWidth = dw, depthHeight = dh,
+            fx = intrinsics.focalLength[0] * dw / dims[0],
+            fy = intrinsics.focalLength[1] * dh / dims[1],
+            cx = intrinsics.principalPoint[0] * dw / dims[0],
+            cy = intrinsics.principalPoint[1] * dh / dims[1],
+            pose = poseMatrix.toList(),
+            areaId = currentArea.id,
+            rotation = ImageRotation.uprightRotation(poseMatrix),
+            timestampMs = now - startMs,
+            imageToDepth = affine(frame, Coordinates2d.IMAGE_NORMALIZED, Coordinates2d.TEXTURE_NORMALIZED).toList(),
+        )
+        keyframes.add(keyframe)
+        writer.execute {
+            try {
+                File(folder, keyframe.file).writeBytes(yuv.toJpeg())
+                val bytes = ByteBuffer.allocate(depth.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                bytes.asShortBuffer().put(depth)
+                File(folder, keyframe.depthFile).writeBytes(bytes.array())
+            } catch (_: Throwable) {
+                keyframes.remove(keyframe)
+            }
+        }
+    }
+
+    private fun guidance(now: Long): String = when {
         volume.isFull -> "The model's memory is full. Finish this scan and start another for the rest."
+        now < warnUntilMs -> "Too fast. Move and turn more slowly."
+        now - lastNewDepthMs > DEPTH_WAIT_MS -> "No depth here yet. Step slowly sideways; turning on the spot is not enough."
+        now < pivotUntilMs -> "Turning on the spot. Step sideways as you turn, so the phone can measure depth."
         depthFrames.get() < 8 -> "Move slowly. Point at walls, floor and ceiling from 1 to 3 metres."
-        else -> "Scanning ${currentArea.name}. Cover every wall, corner and fitting."
+        else -> "Scanning ${currentArea.name}. Step sideways as you go and cover every wall and corner."
     }
 
-    private fun publish(now: Long, tracking: Boolean, message: String) {
+    private fun publish(now: Long, tracking: Boolean, message: String, warning: Boolean = false) {
         if (now - lastStatusMs < 200) return
         lastStatusMs = now
         _status.value = _status.value.copy(
             tracking = tracking,
             message = message,
+            warning = warning,
             photos = keyframes.size,
             depthFrames = depthFrames.get(),
             surfaces = planeAreas.size,
@@ -438,7 +588,12 @@ class ScanEngine(
         }
         // Let the last depth frame and the last photo finish.
         integrator.submit {}.get()
-        writer.submit {}.get()
+        val recorded = writer.submit<Int> {
+            val r = recorder
+            recorder = null
+            try { r?.close() } catch (_: Exception) {}
+            r?.frameCount ?: 0
+        }.get()
 
         progress("Building the 3D model…")
         var lastPercent = -1
@@ -450,7 +605,7 @@ class ScanEngine(
             }
         }
         progress("Tidying the model…")
-        mesh = mesh.removeSmallComponents(40).limitTriangles(settings.maxTriangles, config.mode.voxelSize * 1.5f)
+        mesh = mesh.removeSmallComponents(MIN_PIECE_TRIANGLES).limitTriangles(settings.maxTriangles, config.mode.voxelSize * 1.5f)
 
         progress("Naming floors, walls and ceilings…")
         val areaList = synchronized(areas) { areas.toList() }
@@ -474,7 +629,18 @@ class ScanEngine(
             mesh = MeshInfo("model.glb", mesh.vertexCount, mesh.triangleCount),
             bounds = mesh.bounds(),
             stats = SceneBuilder.stats(classified.planes, classified.stairs),
+            capture = CaptureInfo(
+                depthSource = "raw",
+                depthFrames = depthFrames.get(),
+                skippedFast = skippedFast,
+                skippedUnplaced = skippedUnplaced,
+                depthLagMs = if (lagCount > 0) (lagTotalMs / lagCount).toInt() else 0,
+                usableDepth = seenPixels.get().let { if (it > 0) usedPixels.get().toFloat() / it else 0f },
+                durationSeconds = ((SystemClock.elapsedRealtime() - startMs) / 1000).toInt(),
+                recording = if (recorded > 0) ScanRecording.FILE_NAME else null,
+            ),
         )
+        if (recorded == 0) File(folder, ScanRecording.FILE_NAME).delete()
         Glb.write(File(folder, "model.glb"), mesh, scene)
         File(folder, ScanStore.SCENE_FILE).writeText(SceneJson.encodeToString(ScanScene.serializer(), scene))
         store.refresh()
@@ -489,12 +655,39 @@ class ScanEngine(
             session = null
         }
         integrator.shutdown()
+        // Whatever is still queued gets written first, then the recording is closed.
+        try {
+            writer.execute {
+                try { recorder?.close() } catch (_: Exception) {}
+                recorder = null
+            }
+        } catch (_: Exception) {
+            // Already shut down by an earlier close.
+        }
         writer.shutdown()
     }
 
     /** Throws away an unfinished scan. */
     fun discard() {
         close()
+        try { writer.awaitTermination(3, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
         folder.deleteRecursively()
+    }
+
+    private companion object {
+        /** Turning faster than this (degrees per second) blurs the picture and spoils the depth. */
+        const val MAX_TURN_RATE = 30f
+        /** Walking faster than this (metres per second) does the same. */
+        const val MAX_SPEED = 0.6f
+        /** Turning at least this fast (degrees per second) while travelling less than [PIVOT_SPEED] is turning on the spot. */
+        const val PIVOT_TURN_RATE = 12f
+        const val PIVOT_SPEED = 0.08f
+        /** Depth pixels the phone is less sure of than this (0..255) are left out. */
+        const val MIN_CONFIDENCE = 80
+        /** After this long without a new depth image the person is told how to get one. */
+        const val DEPTH_WAIT_MS = 2500L
+        /** Loose pieces of the model smaller than this are depth noise. */
+        const val MIN_PIECE_TRIANGLES = 150
+        const val UNKNOWN_COLOUR = 0x808080
     }
 }
