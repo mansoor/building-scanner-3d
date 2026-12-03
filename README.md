@@ -1,0 +1,134 @@
+# Building Scanner 3D
+
+An Android app that turns a walk around a building into a 3D model you can explore and ask questions about.
+
+Point the phone's camera at the rooms and the outside of a building. The app builds a coloured 3D model as you move, notes the floors, walls, ceilings and stairs it finds, and afterwards can find doors, windows, gates, balconies, wall plugs, switches, ducts, fixtures and furniture in the photos it kept. The result is saved as a standard 3D file with the list of everything found inside it.
+
+- **Scan** indoors, outdoors or both, area by area ("Kitchen", "Backyard").
+- **Explore** the model in 3D: orbit it, look straight down at the floor plan, cut the roof off, or walk through it.
+- **Ask** questions: "How many windows are there?", "Where are the wall plugs in the kitchen?", "Is there room for a 2 m sofa on the long wall?"
+- **Share** the model as a `.glb` file that opens in any 3D program, or open it in a browser with the [web viewer](https://mansoor.github.io/building-scanner-3d/).
+
+> **Status: first release.** The scanning engine is tested on simulated depth data and the app is built by CI, but it has had little testing on real phones. Expect rough edges and please report them.
+
+## Install
+
+1. Download the latest `.apk` from the [Releases page](https://github.com/mansoor/building-scanner-3d/releases) on your phone and open it. Android will ask you to allow installing from your browser.
+2. Open the app and tap **New scan**.
+
+The phone needs:
+
+- Android 8.0 or newer.
+- [ARCore with depth support](https://developers.google.com/ar/devices). Most phones from 2020 onwards have it. The app tells you if yours does not.
+- Google Play Services for AR, which the app asks to install the first time if it is missing.
+
+## Scanning
+
+1. Tap **New scan**, choose **Indoor**, **Outdoor** or **Both**, and name the first area.
+2. Move slowly. Hold the phone 1 to 3 metres from what you are scanning and sweep across walls, floor and ceiling. Green dots show what has been captured.
+3. Tap **Next area** when you walk into another room or step outside, and name it. Keep the camera running as you go so the areas stay joined.
+4. Tap **Finish**. The app builds the model, which takes a few seconds to a minute.
+
+For a good result:
+
+- Turn the lights on. Depth needs to see texture.
+- Look at every wall plug, switch, vent and fitting from about a metre away, so there is a clear photo of it.
+- Plain white walls, glass, mirrors and shiny surfaces are hard for the camera to measure. Scan them at an angle and include their edges.
+- For a large building, make one scan per floor or wing. The progress bar shows how much of the scan's memory is used.
+
+## Finding items and asking questions
+
+The app does two kinds of understanding:
+
+| | Works without internet | Needs your Anthropic API key |
+|---|---|---|
+| Floors, ground, walls, ceilings, table tops | ✓ | |
+| Levels, ceiling heights, floor and wall areas | ✓ | |
+| Staircases (from the shape of the steps) | ✓ | |
+| Doors, windows, gates, balconies, roof, open space | | ✓ |
+| Wall plugs, switches, ducts and vents, fixtures | | ✓ |
+| Furniture and appliances | | ✓ |
+| Simple questions (how many, where, how big, what area) | ✓ | |
+| Free-form questions | | ✓ |
+
+To use the second column, create an API key at [console.anthropic.com](https://console.anthropic.com/), then open **Settings** in the app and paste it in. Then open a scan, go to **Items** and tap **Find items with Claude**. The app sends a sample of the scan's photos to Claude, and uses the depth it stored with each photo to place every item Claude finds in the 3D model.
+
+Things to know:
+
+- Usage is billed to your Anthropic account. The cost depends on the model and on how many photos are sent; both can be changed in Settings.
+- The key is stored encrypted on the phone and is sent only to Anthropic.
+- Photos and questions leave the phone only when you tap **Find items with Claude** or ask a question with a key set.
+
+## Viewing a scan
+
+- **In the app:** the **3D** tab. Tap an item or surface for its details. **Top** shows the plan, **Cut** slices the model at any height, **Walk** puts you inside it.
+- **In a browser:** share the scan from the app (menu → **Share 3D model** or **Share whole scan**), then open the file at <https://mansoor.github.io/building-scanner-3d/>. The file is read in your browser and is not uploaded anywhere.
+- **In other software:** `model.glb` is a standard glTF 2.0 file. Blender, Windows 3D Viewer, macOS Quick Look and most CAD tools open it.
+
+## The scan format
+
+A scan is a folder (the `.zip` export is the same folder zipped):
+
+```
+model.glb            the 3D model, with the description of the scan inside it
+scene.json           the same description on its own
+keyframes/kf_0001.jpg    photos kept during the scan
+keyframes/kf_0001.depth  the depth image for each photo
+```
+
+The description lists every area, level, surface and item with its position, size and attributes, in metres. It is documented for use by other tools in [docs/FORMAT.md](docs/FORMAT.md).
+
+## How it works
+
+1. **Depth.** ARCore gives a depth image and the phone's position for each camera frame.
+2. **Fusion.** The app merges the depth images into a voxel grid (a truncated signed distance field, 4 to 8 cm cells), which averages out noise.
+3. **Mesh.** Marching cubes turns the grid into a coloured triangle mesh, which is then cleaned and simplified.
+4. **Surfaces.** ARCore's flat-surface detection gives floors, walls and ceilings; the app sorts them into levels and measures them.
+5. **Items.** Claude marks items in the photos. The app projects each mark into 3D using that photo's depth and position, snaps wall items to their wall, and merges sightings of the same item from different photos.
+6. **Questions.** Simple questions are answered on the phone from the lists. Others go to Claude along with the description of the scan and the photos that show the items in question.
+
+## Limits
+
+- **Accuracy** depends on the phone. Phones with a time-of-flight sensor measure depth directly; others work it out from motion and are good to a few centimetres at 1 to 3 metres, less beyond that.
+- **Detail.** The mesh has 4 to 8 cm cells. Small things such as wall plugs appear in the item list at the right place but are not modelled in the mesh.
+- **Drift.** On a long walk the phone's sense of position drifts, so a big loop may not close exactly.
+- **Roofs** are captured only as far as they can be seen from where you stand.
+- **Item positions** are usually right to within 10 to 30 cm; item sizes are estimates.
+- Measurements are for planning, not for construction or legal documents.
+
+## Building from source
+
+You need JDK 17 or newer. The Android part also needs the Android SDK (API 36).
+
+```bash
+# Engine tests (no Android SDK needed)
+cd core && ../gradlew test
+
+# A made-up sample scan for trying the viewer
+cd core && ../gradlew sampleScan --args="../web/sample"
+python -m http.server 8000 --directory web      # then open http://localhost:8000/viewer/
+
+# The app
+./gradlew :app:assembleDebug
+```
+
+Layout:
+
+| Folder | What it holds |
+|---|---|
+| `core/` | The engine in plain Kotlin: depth fusion, meshing, the file format, surface and item logic, question answering, the Claude client. Has no Android code, so it is tested on a computer. |
+| `app/` | The Android app: camera and ARCore, the screens, storage. |
+| `web/viewer/` | The 3D viewer, a web page used both inside the app and in the browser. |
+| `docs/` | The file format. |
+
+Releases are built by GitHub Actions when a `v*` tag is pushed.
+
+## Privacy
+
+Scans stay on the phone unless you share them. The app has no account, no analytics and no server of its own. The only network use is the Claude features described above.
+
+This application runs on [Google Play Services for AR](https://play.google.com/store/apps/details?id=com.google.ar.core) (ARCore), which is provided by Google LLC and governed by the [Google Privacy Policy](https://policies.google.com/privacy).
+
+## Licence
+
+[MIT](LICENSE). Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
