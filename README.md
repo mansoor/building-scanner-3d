@@ -98,7 +98,7 @@ The description lists every area, level, surface and item with its position, siz
 
 ## Building from source
 
-You need JDK 17 or newer. The Android part also needs the Android SDK (API 36).
+You need JDK 17 or newer. The Android part also needs the Android SDK (API 37).
 
 ```bash
 # Engine tests (no Android SDK needed)

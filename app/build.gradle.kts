@@ -9,7 +9,7 @@ val releaseKeystore: String? = System.getenv("RELEASE_KEYSTORE_FILE")
 
 android {
     namespace = "com.buildingscanner.app"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.buildingscanner.app"
