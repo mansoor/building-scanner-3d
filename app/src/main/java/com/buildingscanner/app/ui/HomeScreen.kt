@@ -157,7 +157,7 @@ private fun NewScanDialog(defaultName: String, onDismiss: () -> Unit, onStart: (
                 Text(
                     when (mode) {
                         ScanMode.INDOOR -> "Rooms, at the finest detail (4 cm)."
-                        ScanMode.OUTDOOR -> "The outside of the building and the yard, up to 9 m away (8 cm detail)."
+                        ScanMode.OUTDOOR -> "The outside of the building and the yard, up to 8 m away (8 cm detail)."
                         ScanMode.MIXED -> "Inside and outside in one scan (5 cm detail)."
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -170,6 +170,13 @@ private fun NewScanDialog(defaultName: String, onDismiss: () -> Unit, onStart: (
                     placeholder = { Text(if (mode == ScanMode.OUTDOOR) "Front of the house" else "Living room") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Scan slowly, about one step every two seconds. Keep stepping sideways as you look around: the phone " +
+                        "measures depth from the way the picture shifts, so turning on the spot gives it nothing. " +
+                        "Stay 1 to 3 metres from what you scan and turn the lights on.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },

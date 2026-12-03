@@ -43,3 +43,23 @@ tasks.register<JavaExec>("sampleScan") {
     mainClass.set("com.buildingscanner.core.sim.SampleScan")
     maxHeapSize = "2g"
 }
+
+// Builds the model of a scan saved by the phone again with this version of the engine, with pictures:
+//   ../gradlew rebuildScan --args="<scan folder> <output folder>"
+tasks.register<JavaExec>("rebuildScan") {
+    group = "application"
+    description = "Rebuilds the 3D model of a saved scan folder and draws pictures of it."
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.buildingscanner.core.sim.RebuildScan")
+    maxHeapSize = "3g"
+}
+
+// Measures how good the depth in a saved scan is, to explain a model that came out badly:
+//   ../gradlew checkScan --args="<scan folder> [folder for pictures]"
+tasks.register<JavaExec>("checkScan") {
+    group = "application"
+    description = "Reports on the depth quality of a saved scan folder."
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.buildingscanner.core.sim.CheckScan")
+    maxHeapSize = "3g"
+}

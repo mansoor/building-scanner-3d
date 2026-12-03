@@ -32,6 +32,14 @@ class Settings(context: Context) {
         get() = prefs.getInt(KEY_MAX_TRIANGLES, 600_000)
         set(value) = prefs.edit().putInt(KEY_MAX_TRIANGLES, value).apply()
 
+    /**
+     * Whether each scan keeps the depth images it was built from. They make the scan's zip a few
+     * megabytes larger, and let a scan that came out badly be examined and rebuilt.
+     */
+    var keepRecording: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_RECORDING, true)
+        set(value) = prefs.edit().putBoolean(KEY_KEEP_RECORDING, value).apply()
+
     val hasApiKey: Boolean get() = prefs.contains(KEY_API_KEY)
 
     var apiKey: String?
@@ -76,6 +84,7 @@ class Settings(context: Context) {
         const val KEY_MODEL = "model"
         const val KEY_MAX_PHOTOS = "max_photos"
         const val KEY_MAX_TRIANGLES = "max_triangles"
+        const val KEY_KEEP_RECORDING = "keep_recording"
         const val KEY_API_KEY = "api_key"
         const val KEYSTORE_ALIAS = "building_scanner_api_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

@@ -69,6 +69,22 @@ class YuvCopy(
     }
 }
 
+/** Copies an image with one byte per pixel into an array, row by row. Null if it is not [w] x [h]. */
+fun copyBytes(image: Image, w: Int, h: Int): ByteArray? {
+    if (image.width != w || image.height != h) return null
+    val plane = image.planes[0]
+    val buffer = plane.buffer
+    val out = ByteArray(w * h)
+    val rowStride = plane.rowStride
+    val pixelStride = plane.pixelStride
+    if (pixelStride == 1 && rowStride == w && buffer.remaining() >= out.size) {
+        buffer.get(out, 0, out.size)
+    } else {
+        for (row in 0 until h) for (col in 0 until w) out[row * w + col] = buffer.get(row * rowStride + col * pixelStride)
+    }
+    return out
+}
+
 /** Copies a 16 bit depth image (millimetres) into an array, row by row. */
 fun copyDepth(image: Image): ShortArray {
     val w = image.width

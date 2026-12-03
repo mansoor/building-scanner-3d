@@ -75,6 +75,7 @@ import com.buildingscanner.core.math.areaText
 import com.buildingscanner.core.math.fmt
 import com.buildingscanner.core.math.lengthText
 import com.buildingscanner.core.model.AreaKind
+import com.buildingscanner.core.model.CaptureInfo
 import com.buildingscanner.core.model.Category
 import com.buildingscanner.core.model.PlaneKind
 import com.buildingscanner.core.model.ScanScene
@@ -698,6 +699,18 @@ private fun InfoTab(scene: ScanScene, onShareModel: () -> Unit, onShareScan: () 
         Fact("3D model", "%,d triangles at %s cm detail".format(scene.mesh.triangleCount, (scene.voxelSize * 100).fmt(0)))
         Fact("Photos kept", scene.keyframes.size.toString())
         if (scene.device.isNotBlank()) Fact("Phone", scene.device)
+        scene.capture?.let { capture ->
+            Fact(
+                "Depth used",
+                "%,d measurements in %d s, %d%% of their points sure enough to use".format(
+                    capture.depthFrames, capture.durationSeconds, (capture.usableDepth * 100).toInt(),
+                ),
+            )
+            if (capture.skippedFast > 0) Fact("Left out", "%,d measurements taken while the phone moved too fast".format(capture.skippedFast))
+            captureAdvice(capture)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Text(
             "The model is a standard .glb file that opens in any 3D program, with the list of rooms, surfaces and items inside it. " +
@@ -710,6 +723,19 @@ private fun InfoTab(scene: ScanScene, onShareModel: () -> Unit, onShareScan: () 
             OutlinedButton(onClick = onShareModel) { Text("Share model") }
             OutlinedButton(onClick = onShareScan) { Text("Share whole scan") }
         }
+    }
+}
+
+/** What to do differently next time, when the way a scan was captured explains a poor model. */
+private fun captureAdvice(capture: CaptureInfo): String? {
+    val all = capture.depthFrames + capture.skippedFast
+    return when {
+        all > 20 && capture.skippedFast * 3 > all ->
+            "Much of this scan was taken while the phone moved too fast. For a better model, walk and turn more slowly."
+        capture.depthFrames > 20 && capture.usableDepth < 0.15f ->
+            "The phone was unsure of most of the depth in this scan. Step sideways as you scan rather than turning on the spot, " +
+                "stay 1 to 3 metres from what you scan, and turn on more lights."
+        else -> null
     }
 }
 

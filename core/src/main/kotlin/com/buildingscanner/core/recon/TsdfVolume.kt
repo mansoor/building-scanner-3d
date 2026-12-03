@@ -34,25 +34,32 @@ class DepthFrame(
  * an averaged colour. Averaging is what turns noisy phone depth into a smooth, stable model.
  * Voxels are kept in 8x8x8 blocks that are only created near surfaces, so empty air costs nothing.
  *
+ * Phone depth is often plainly wrong, not just noisy: a whole image can come out too near or too far.
+ * Two things keep such images from ruining the model. A measurement counts for less the farther away
+ * and the less certain it is. And a ray that reaches a surface proves that everything in front of it
+ * is empty, so surfaces that earlier images put there by mistake are worn away again ("carving").
+ *
  * Not thread safe: call [integrate] from one thread, and [extractMesh] when integration is idle.
  */
 class TsdfVolume(
     val voxelSize: Float,
     val truncation: Float = voxelSize * 3f,
-    /** Upper limit on memory: each block takes about 3 KB. */
+    /** Upper limit on memory: each block takes about 3.7 KB. */
     val maxBlocks: Int = 40_000,
 ) {
     internal class Block(val bx: Int, val by: Int, val bz: Int) {
         val tsdf = ShortArray(BLOCK_VOXELS) { Short.MAX_VALUE }
-        val weight = ByteArray(BLOCK_VOXELS)
+        /** How much has been measured here, in units of 1/[WEIGHT_ONE] of a full-strength measurement. */
+        val weight = ShortArray(BLOCK_VOXELS)
         val r = ByteArray(BLOCK_VOXELS)
         val g = ByteArray(BLOCK_VOXELS)
         val b = ByteArray(BLOCK_VOXELS)
     }
 
-    private val blocks = HashMap<Long, Block>(4096)
+    private val blockList = ArrayList<Block>(4096)
+    private val blockIndex = LongIntMap(4096)
 
-    val blockCount: Int get() = blocks.size
+    val blockCount: Int get() = blockList.size
 
     /** True once [maxBlocks] is reached; new areas are then no longer added. */
     var isFull: Boolean = false
@@ -61,12 +68,18 @@ class TsdfVolume(
     private fun key(bx: Int, by: Int, bz: Int): Long =
         ((bx.toLong() and 0x1FFFFF) shl 42) or ((by.toLong() and 0x1FFFFF) shl 21) or (bz.toLong() and 0x1FFFFF)
 
+    private fun block(bx: Int, by: Int, bz: Int): Block? {
+        val i = blockIndex.get(key(bx, by, bz))
+        return if (i < 0) null else blockList[i]
+    }
+
     /**
      * Adds one depth image.
      *
      * @param minDepth,maxDepth pixels outside this range (metres) are ignored
      * @param stride use every n-th pixel in both directions
      * @param minConfidence pixels with lower confidence are ignored (when the frame has confidence)
+     * @param carve also mark the space in front of each measured surface as empty
      * @return the number of depth pixels that were used
      */
     fun integrate(
@@ -75,6 +88,7 @@ class TsdfVolume(
         maxDepth: Float = 5f,
         stride: Int = 1,
         minConfidence: Int = 0,
+        carve: Boolean = true,
     ): Int {
         val w = frame.width
         val h = frame.height
@@ -87,6 +101,7 @@ class TsdfVolume(
         val conf = frame.confidence
         var used = 0
 
+        // Rays next to each other mostly stay in the same block, so remember the last one looked up.
         var cachedKey = Long.MIN_VALUE
         var cachedBlock: Block? = null
 
@@ -99,7 +114,12 @@ class TsdfVolume(
                 if (dmm == 0) { u += stride; continue }
                 val z = dmm * 0.001f
                 if (z < minDepth || z > maxDepth) { u += stride; continue }
-                if (conf != null && (conf[idx].toInt() and 0xFF) < minConfidence) { u += stride; continue }
+                var certainty = 1f
+                if (conf != null) {
+                    val c = conf[idx].toInt() and 0xFF
+                    if (c < minConfidence) { u += stride; continue }
+                    certainty = c / 255f
+                }
                 // Depth jumps at object outlines produce points hanging in mid air; skip them.
                 if (isDepthEdge(depth, w, h, u, v, dmm)) { u += stride; continue }
 
@@ -116,14 +136,52 @@ class TsdfVolume(
                 if (len < 1e-4f) { u += stride; continue }
                 dx /= len; dy /= len; dz /= len
 
+                // Depth error grows with the square of the distance, so far measurements count for less.
+                val nearness = if (z <= FULL_WEIGHT_DEPTH) 1f else (FULL_WEIGHT_DEPTH / z) * (FULL_WEIGHT_DEPTH / z)
+                var wAdd = (WEIGHT_ONE * nearness * certainty + 0.5f).toInt()
+                if (wAdd < 1) wAdd = 1
+
                 var cr = 128; var cg = 128; var cb = 128
                 if (rgb != null) {
                     val c = rgb[idx]
                     cr = (c shr 16) and 0xFF; cg = (c shr 8) and 0xFF; cb = c and 0xFF
                 }
 
+                // The ray passed freely through everything up to the surface: mark what is stored there as empty.
+                // Only blocks that already exist are touched, so open air still costs no memory.
+                // How sure that is depends on how near the emptied spot is, not on how far the ray went on;
+                // the last stretch before the surface is left alone, because the depth itself may be off.
+                val bandStart = len - trunc
+                if (carve) {
+                    val carveEnd = len - (if (len * CARVE_MARGIN > trunc) len * CARVE_MARGIN else trunc)
+                    val full = WEIGHT_ONE * certainty
+                    var t = CARVE_FROM
+                    while (t < carveEnd) {
+                        val gx = floor((ox + dx * t) * inv).toInt()
+                        val gy = floor((oy + dy * t) * inv).toInt()
+                        val gz = floor((oz + dz * t) * inv).toInt()
+                        val here = t
+                        t += voxelSize
+                        val k = key(gx shr BLOCK_SHIFT, gy shr BLOCK_SHIFT, gz shr BLOCK_SHIFT)
+                        if (k != cachedKey) {
+                            cachedKey = k
+                            val bi = blockIndex.get(k)
+                            cachedBlock = if (bi < 0) null else blockList[bi]
+                        }
+                        val block = cachedBlock ?: continue
+                        val i = (gx and BLOCK_MASK) or ((gy and BLOCK_MASK) shl BLOCK_SHIFT) or
+                            ((gz and BLOCK_MASK) shl (2 * BLOCK_SHIFT))
+                        var wCarve = (if (here <= FULL_WEIGHT_DEPTH) full else full * (FULL_WEIGHT_DEPTH / here) * (FULL_WEIGHT_DEPTH / here)).toInt()
+                        if (wCarve < 1) wCarve = 1
+                        val wOld = block.weight[i].toInt()
+                        val wNew = wOld + wCarve
+                        block.tsdf[i] = ((block.tsdf[i].toInt() * wOld + TSDF_ONE * wCarve) / wNew).toShort()
+                        block.weight[i] = (if (wNew > MAX_WEIGHT) MAX_WEIGHT else wNew).toShort()
+                    }
+                }
+
                 // Walk along the viewing ray through the band around the measured surface.
-                var t = len - trunc
+                var t = bandStart
                 if (t < 0.05f) t = 0.05f
                 val tEnd = len + trunc
                 while (t <= tEnd) {
@@ -142,35 +200,34 @@ class TsdfVolume(
 
                     val bx = gx shr BLOCK_SHIFT; val by = gy shr BLOCK_SHIFT; val bz = gz shr BLOCK_SHIFT
                     val k = key(bx, by, bz)
-                    val block: Block
-                    if (k == cachedKey) {
-                        block = cachedBlock!!
-                    } else {
-                        var found = blocks[k]
-                        if (found == null) {
-                            if (blocks.size >= maxBlocks) {
+                    if (k != cachedKey || cachedBlock == null) {
+                        val bi = blockIndex.get(k)
+                        if (bi >= 0) {
+                            cachedBlock = blockList[bi]
+                        } else {
+                            if (blockList.size >= maxBlocks) {
                                 isFull = true
                                 continue
                             }
-                            found = Block(bx, by, bz)
-                            blocks[k] = found
+                            val created = Block(bx, by, bz)
+                            blockIndex.put(k, blockList.size)
+                            blockList.add(created)
+                            cachedBlock = created
                         }
-                        block = found
                         cachedKey = k
-                        cachedBlock = found
                     }
+                    val block = cachedBlock!!
                     val i = (gx and BLOCK_MASK) or ((gy and BLOCK_MASK) shl BLOCK_SHIFT) or
                         ((gz and BLOCK_MASK) shl (2 * BLOCK_SHIFT))
                     val wOld = block.weight[i].toInt()
-                    val wNew = wOld + 1
-                    val old = block.tsdf[i] / TSDF_SCALE
-                    block.tsdf[i] = ((old * wOld + value) / wNew * TSDF_SCALE).toInt().toShort()
+                    val wNew = wOld + wAdd
+                    block.tsdf[i] = ((block.tsdf[i].toInt() * wOld + (value * TSDF_ONE).toInt() * wAdd) / wNew).toShort()
                     if (abs(sdf) <= trunc) {
-                        block.r[i] = (((block.r[i].toInt() and 0xFF) * wOld + cr) / wNew).toByte()
-                        block.g[i] = (((block.g[i].toInt() and 0xFF) * wOld + cg) / wNew).toByte()
-                        block.b[i] = (((block.b[i].toInt() and 0xFF) * wOld + cb) / wNew).toByte()
+                        block.r[i] = (((block.r[i].toInt() and 0xFF) * wOld + cr * wAdd) / wNew).toByte()
+                        block.g[i] = (((block.g[i].toInt() and 0xFF) * wOld + cg * wAdd) / wNew).toByte()
+                        block.b[i] = (((block.b[i].toInt() and 0xFF) * wOld + cb * wAdd) / wNew).toByte()
                     }
-                    block.weight[i] = (if (wNew > MAX_WEIGHT) MAX_WEIGHT else wNew).toByte()
+                    block.weight[i] = (if (wNew > MAX_WEIGHT) MAX_WEIGHT else wNew).toShort()
                 }
                 used++
                 u += stride
@@ -204,10 +261,12 @@ class TsdfVolume(
     /**
      * Turns the fused distance field into a triangle mesh (marching cubes).
      *
-     * @param minWeight a voxel must have been seen at least this many times to take part
+     * @param minWeight how much a voxel must have been measured to take part, where 1 is one measurement
+     *   from close by and with full confidence; distant or uncertain measurements add less than 1 each
      * @param progress called with 0..1 as blocks are processed
      */
-    fun extractMesh(minWeight: Int = 2, progress: (Float) -> Unit = {}): Mesh {
+    fun extractMesh(minWeight: Float = 2f, progress: (Float) -> Unit = {}): Mesh {
+        val minUnits = (minWeight * WEIGHT_ONE).toInt().coerceAtLeast(1)
         val positions = FloatList(1 shl 16)
         val colors = ByteList(1 shl 16)
         val indices = IntList(1 shl 16)
@@ -220,13 +279,13 @@ class TsdfVolume(
         val neighbours = arrayOfNulls<Block>(8)
 
         var done = 0
-        val total = blocks.size.coerceAtLeast(1)
-        for (block in blocks.values) {
+        val total = blockList.size.coerceAtLeast(1)
+        for (block in blockList) {
             // The cells of this block reach one voxel into the next block along each axis.
             for (n in 0 until 8) {
-                neighbours[n] = if (n == 0) block else blocks[key(
+                neighbours[n] = if (n == 0) block else block(
                     block.bx + (n and 1), block.by + ((n shr 1) and 1), block.bz + ((n shr 2) and 1),
-                )]
+                )
             }
             for (lz in 0 until BLOCK_SIZE) for (ly in 0 until BLOCK_SIZE) for (lx in 0 until BLOCK_SIZE) {
                 var cubeIndex = 0
@@ -237,7 +296,7 @@ class TsdfVolume(
                     if (nb == null) { valid = false; break }
                     val i = (x and BLOCK_MASK) or ((y and BLOCK_MASK) shl BLOCK_SHIFT) or
                         ((z and BLOCK_MASK) shl (2 * BLOCK_SHIFT))
-                    if (nb.weight[i] < minWeight) { valid = false; break }
+                    if (nb.weight[i] < minUnits) { valid = false; break }
                     val value = nb.tsdf[i] / TSDF_SCALE
                     cornerValue[c] = value
                     cornerBlock[c] = nb
@@ -310,11 +369,21 @@ class TsdfVolume(
         const val BLOCK_MASK = BLOCK_SIZE - 1
         const val BLOCK_VOXELS = BLOCK_SIZE * BLOCK_SIZE * BLOCK_SIZE
         private const val TSDF_SCALE = 32767f
-        private const val MAX_WEIGHT = 100
+        private const val TSDF_ONE = 32767
+        /** Weight units added by one measurement from close by with full confidence. */
+        private const val WEIGHT_ONE = 16
+        /** Capping the weight lets the model follow a room that changes, and keeps the sums small. */
+        private const val MAX_WEIGHT = WEIGHT_ONE * 60
+        /** Up to this distance (metres) a measurement counts fully. */
+        private const val FULL_WEIGHT_DEPTH = 1f
+        /** Carving starts this far (metres) from the camera. */
+        private const val CARVE_FROM = 0.3f
+        /** Carving stops this share of the measured distance short of the surface. */
+        private const val CARVE_MARGIN = 0.1f
         private const val EDGE_RATIO = 0.12f
 
         /** Approximate bytes used per block, for sizing [maxBlocks] to the device. */
-        const val BYTES_PER_BLOCK = BLOCK_VOXELS * 6 + 96
+        const val BYTES_PER_BLOCK = BLOCK_VOXELS * 7 + 112
 
         // Corner and edge numbering that matches McTables.
         private val CORNER_X = intArrayOf(0, 1, 1, 0, 0, 1, 1, 0)

@@ -26,16 +26,18 @@ class PointPreview(private val capacity: Int) {
     private var next = 0
     private val point = FloatArray(6)
 
-    fun add(frame: DepthFrame, maxDepth: Float) {
+    /** Adds a thinned-out copy of one depth image's points, leaving out those the phone is unsure of. */
+    fun add(frame: DepthFrame, maxDepth: Float, minConfidence: Int = 0) {
         val step = if (frame.width > 200) 10 else 6
         val m = frame.pose
+        val confidence = frame.confidence
         var v = step / 2
         while (v < frame.height) {
             var u = step / 2
             while (u < frame.width) {
                 val i = v * frame.width + u
                 val z = (frame.depthMm[i].toInt() and 0xFFFF) * 0.001f
-                if (z > 0.25f && z <= maxDepth) {
+                if (z > 0.25f && z <= maxDepth && (confidence == null || (confidence[i].toInt() and 0xFF) >= minConfidence)) {
                     val xc = (u - frame.cx) / frame.fx * z
                     val yc = -(v - frame.cy) / frame.fy * z
                     val zc = -z

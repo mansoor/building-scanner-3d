@@ -8,9 +8,10 @@ scene.json                the scene description on its own (same content)
 keyframes/kf_0001.jpg     a photo kept during the scan
 keyframes/kf_0001.depth   the depth image that goes with it
 ...
+recording.bin             optional: the depth images the model was built from
 ```
 
-`model.glb` on its own is enough to view a scan and to answer questions about it. The keyframes are only needed to look for more items in the photos.
+`model.glb` on its own is enough to view a scan and to answer questions about it. The keyframes are only needed to look for more items in the photos, and the recording only to build the model again or to examine a scan that came out badly.
 
 ## Conventions
 
@@ -65,7 +66,8 @@ print(scan["name"], scan["stats"])
   "mesh": { "file": "model.glb", "vertexCount": 39138, "triangleCount": 77963 },
   "bounds": { "min": [x, y, z], "max": [x, y, z] },
   "stats": { ... },
-  "analysis": { ... }                    // absent until items have been searched for
+  "analysis": { ... },                   // absent until items have been searched for
+  "capture": { ... }                     // how the scan was captured; absent before app version 0.2
 }
 ```
 
@@ -211,3 +213,50 @@ A record of the search for items in the photos.
 ```json
 { "model": "claude-opus-5-5", "analyzedAt": "2026-12-03T10:20:00Z", "keyframesAnalyzed": 40, "summary": "A furnished living room…" }
 ```
+
+### `capture`
+
+How the scan was captured. It explains a scan that came out badly: moved too fast, or too little depth the phone was sure of.
+
+```json
+{
+  "depthSource": "raw",
+  "depthFrames": 412,
+  "skippedFast": 37,
+  "skippedUnplaced": 0,
+  "depthLagMs": 66,
+  "usableDepth": 0.41,
+  "durationSeconds": 95,
+  "recording": "recording.bin"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `depthSource` | `"raw"` when the phone's unsmoothed depth with a confidence per pixel was used |
+| `depthFrames` | Depth images that went into the model |
+| `skippedFast` | Depth images left out because the phone was moving too fast for a sharp picture |
+| `skippedUnplaced` | Depth images left out because the camera position at their moment was not known |
+| `depthLagMs` | Typical delay between a camera picture and the depth image worked out from it |
+| `usableDepth` | Share of all depth pixels that were certain enough to use, 0 to 1 |
+| `durationSeconds` | How long the scan took |
+| `recording` | The recording's file name, when one was kept |
+
+## `recording.bin`
+
+Every depth image the model was built from, in the order they were taken, without colour. The app keeps it unless "Keep depth recording" is switched off in Settings.
+
+The file starts with the 8 bytes `BSREC1\n\0`, followed by one record per depth image. A record is a 4-byte big-endian length and then that many bytes of zlib-compressed data. Unpacked, a record is (little-endian):
+
+| Bytes | Type | Meaning |
+|---|---|---|
+| 8 | int64 | Time of the depth image, nanoseconds |
+| 8 | int64 | Time of the camera frame it arrived with, nanoseconds |
+| 4 + 4 | int32 × 2 | Width and height |
+| 16 | float32 × 4 | `fx`, `fy`, `cx`, `cy` at this size |
+| 64 | float32 × 16 | Camera-to-world pose at the depth image's time, column-major, as for keyframes |
+| 4 | int32 | Flags; bit 0 set means confidence follows the depth |
+| 2 × width × height | uint16 | Depth in millimetres along the viewing axis, row by row; 0 means none |
+| width × height | uint8 | Confidence, 0 (none) to 255 (certain), row by row; only when flagged |
+
+A recording that ends in the middle of a record (the app was closed during a scan) is valid up to its last complete record.
