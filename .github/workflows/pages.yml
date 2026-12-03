@@ -1,0 +1,59 @@
+name: Web viewer
+
+# Publishes the 3D viewer, with a made-up sample room, to GitHub Pages.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'core/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Generate the sample scan
+        working-directory: core
+        run: ../gradlew sampleScan --args="$GITHUB_WORKSPACE/_site/sample"
+
+      - name: Assemble the site
+        run: |
+          rm -rf _site/sample/keyframes
+          cp -r web/viewer _site/viewer
+          cat > _site/index.html <<'EOF'
+          <!DOCTYPE html>
+          <meta charset="utf-8">
+          <title>Building scan viewer</title>
+          <meta http-equiv="refresh" content="0; url=viewer/">
+          <a href="viewer/">Open the viewer</a>
+          EOF
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5
