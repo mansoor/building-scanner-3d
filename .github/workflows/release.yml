@@ -57,6 +57,12 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
+      - name: Build the offline viewer and the sample room
+        run: |
+          node tools/build-standalone-viewer.mjs building-scan-viewer.html
+          (cd core && ../gradlew sampleScan --args="$RUNNER_TEMP/sample")
+          cp "$RUNNER_TEMP/sample/model.glb" sample-room.glb
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,7 +72,10 @@ jobs:
           apk="building-scanner-3d-$VERSION.apk"
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           sha256sum "$apk" > "$apk.sha256"
-          gh release create "$TAG" "$apk" "$apk.sha256" \
-            --title "Building Scanner 3D $VERSION" \
-            --notes-file docs/release-notes/"$TAG".md \
-            || gh release create "$TAG" "$apk" "$apk.sha256" --title "Building Scanner 3D $VERSION" --generate-notes
+          files=("$apk" "$apk.sha256" building-scan-viewer.html sample-room.glb)
+          notes="docs/release-notes/$TAG.md"
+          if [ -f "$notes" ]; then
+            gh release create "$TAG" "${files[@]}" --title "Building Scanner 3D $VERSION" --notes-file "$notes"
+          else
+            gh release create "$TAG" "${files[@]}" --title "Building Scanner 3D $VERSION" --generate-notes
+          fi

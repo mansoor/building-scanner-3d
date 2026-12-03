@@ -33,8 +33,13 @@ jobs:
       - name: Build the debug app
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      - name: Build the offline viewer
+        run: node tools/build-standalone-viewer.mjs building-scan-viewer.html
+
       - uses: actions/upload-artifact@v7
         with:
           name: app-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            building-scan-viewer.html
           retention-days: 14

@@ -1,6 +1,9 @@
 name: Web viewer
 
 # Publishes the 3D viewer, with a made-up sample room, to GitHub Pages.
+# The site is served at https://<owner>.github.io/<repository>/, or under the owner's own
+# Pages domain when the account has one. The README does not depend on it: the same viewer
+# ships with every release as a single file (tools/build-standalone-viewer.mjs).
 on:
   push:
     branches: [main]

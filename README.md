@@ -7,7 +7,7 @@ Point the phone's camera at the rooms and the outside of a building. The app bui
 - **Scan** indoors, outdoors or both, area by area ("Kitchen", "Backyard").
 - **Explore** the model in 3D: orbit it, look straight down at the floor plan, cut the roof off, or walk through it.
 - **Ask** questions: "How many windows are there?", "Where are the wall plugs in the kitchen?", "Is there room for a 2 m sofa on the long wall?"
-- **Share** the model as a `.glb` file that opens in any 3D program, or open it in a browser with the [web viewer](https://mansoor.github.io/building-scanner-3d/).
+- **Share** the model as a `.glb` file that opens in any 3D program, or open it on a computer with the [viewer page](https://github.com/mansoor/building-scanner-3d/releases/latest/download/building-scan-viewer.html), a single file that works offline.
 
 > **Status: first release.** The scanning engine is tested on simulated depth data and the app is built by CI, but it has had little testing on real phones. Expect rough edges and please report them.
 
@@ -62,7 +62,7 @@ Things to know:
 ## Viewing a scan
 
 - **In the app:** the **3D** tab. Tap an item or surface for its details. **Top** shows the plan, **Cut** slices the model at any height, **Walk** puts you inside it.
-- **In a browser:** share the scan from the app (menu → **Share 3D model** or **Share whole scan**), then open the file at <https://mansoor.github.io/building-scanner-3d/>. The file is read in your browser and is not uploaded anywhere.
+- **On a computer:** download [`building-scan-viewer.html`](https://github.com/mansoor/building-scanner-3d/releases/latest/download/building-scan-viewer.html) and open it in a browser. Share the scan from the app (menu → **Share 3D model** or **Share whole scan**) and drop the file on the page. The page is a single file that works offline, and the scan is not uploaded anywhere. To try it without a phone, drop [`sample-room.glb`](https://github.com/mansoor/building-scanner-3d/releases/latest/download/sample-room.glb) on it, a made-up furnished room.
 - **In other software:** `model.glb` is a standard glTF 2.0 file. Blender, Windows 3D Viewer, macOS Quick Look and most CAD tools open it.
 
 ## The scan format
@@ -110,6 +110,9 @@ python -m http.server 8000 --directory web      # then open http://localhost:800
 
 # The app
 ./gradlew :app:assembleDebug
+
+# The viewer as one file that opens from disk (needs Node)
+node tools/build-standalone-viewer.mjs building-scan-viewer.html
 ```
 
 Layout:
@@ -119,9 +122,10 @@ Layout:
 | `core/` | The engine in plain Kotlin: depth fusion, meshing, the file format, surface and item logic, question answering, the Claude client. Has no Android code, so it is tested on a computer. |
 | `app/` | The Android app: camera and ARCore, the screens, storage. |
 | `web/viewer/` | The 3D viewer, a web page used both inside the app and in the browser. |
+| `tools/` | The script that packs the viewer into one file. |
 | `docs/` | The file format. |
 
-Releases are built by GitHub Actions when a `v*` tag is pushed.
+Releases are built by GitHub Actions when a `v*` tag is pushed: the signed APK, the single-file viewer and the sample room.
 
 ## Privacy
 

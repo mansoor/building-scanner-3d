@@ -86,8 +86,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Where scans can be opened in a browser. */
-const val WEB_VIEWER_URL = "https://mansoor.github.io/building-scanner-3d/"
+/** Where the viewer for computers can be downloaded. */
+const val RELEASES_URL = "github.com/mansoor/building-scanner-3d/releases"
 
 private val TABS = listOf("3D", "Items", "Ask", "Info")
 
@@ -701,7 +701,8 @@ private fun InfoTab(scene: ScanScene, onShareModel: () -> Unit, onShareScan: () 
         Spacer(Modifier.height(4.dp))
         Text(
             "The model is a standard .glb file that opens in any 3D program, with the list of rooms, surfaces and items inside it. " +
-                "The whole scan (.zip) also holds the photos and their depth. Either can be opened on a computer at $WEB_VIEWER_URL",
+                "The whole scan (.zip) also holds the photos and their depth. To look at either on a computer, download the viewer page " +
+                "from $RELEASES_URL and drop the file on it.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
